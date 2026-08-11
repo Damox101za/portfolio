@@ -53,103 +53,124 @@ export default function ParticleText({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const parent = canvas.parentElement!;
-    const width = parent.clientWidth;
-    const height = fontSize * 1.6;
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-    ctx.scale(dpr, dpr);
+    let setupRafId: number;
+    let cleanupDraw: (() => void) | undefined;
+    let cancelled = false;
 
-    const sample = document.createElement("canvas");
-    sample.width = width;
-    sample.height = height;
-    const sctx = sample.getContext("2d")!;
-    sctx.font = `${fontWeight} ${fontSize}px system-ui, sans-serif`;
-    sctx.textAlign = "center";
-    sctx.textBaseline = "middle";
-    sctx.fillStyle = "#fff";
-    sctx.fillText(text, width / 2, height / 2);
+    const startDrawing = (width: number) => {
+      const dpr = window.devicePixelRatio || 1;
+      const height = fontSize * 1.6;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.scale(dpr, dpr);
 
-    const imageData = sctx.getImageData(0, 0, width, height).data;
-    const particles: Particle[] = [];
-    for (let y = 0; y < height; y += density) {
-      for (let x = 0; x < width; x += density) {
-        const alpha = imageData[(y * width + x) * 4 + 3];
-        if (alpha > 128) {
-          const angle = Math.random() * Math.PI * 2;
-          const dist = scatter * (0.5 + Math.random() * 0.5);
-          particles.push({
-            x: x + Math.cos(angle) * dist,
-            y: y + Math.sin(angle) * dist,
-            startX: x + Math.cos(angle) * dist,
-            startY: y + Math.sin(angle) * dist,
-            targetX: x,
-            targetY: y,
-            delay: Math.random() * stagger,
-            color: Math.random() > 0.7 ? highlightColor : color,
-          });
-        }
-      }
-    }
+      const sample = document.createElement("canvas");
+      sample.width = width;
+      sample.height = height;
+      const sctx = sample.getContext("2d")!;
+      sctx.font = `${fontWeight} ${fontSize}px system-ui, sans-serif`;
+      sctx.textAlign = "center";
+      sctx.textBaseline = "middle";
+      sctx.fillStyle = "#fff";
+      sctx.fillText(text, width / 2, height / 2);
 
-    let rafId: number;
-    const start = performance.now();
-
-    const handlePointerMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      pointerRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    };
-    const handlePointerLeave = () => {
-      pointerRef.current = null;
-    };
-    canvas.addEventListener("pointermove", handlePointerMove);
-    canvas.addEventListener("pointerleave", handlePointerLeave);
-
-    const draw = (now: number) => {
-      ctx.clearRect(0, 0, width, height);
-      const elapsed = now - start;
-
-      for (const p of particles) {
-        const localElapsed = reduceMotion
-          ? gatherDuration
-          : Math.min(Math.max(elapsed - p.delay, 0), gatherDuration);
-        const progress = localElapsed / gatherDuration;
-        const eased = 1 - Math.pow(1 - progress, 3);
-
-        let gx = p.startX + (p.targetX - p.startX) * eased;
-        let gy = p.startY + (p.targetY - p.startY) * eased;
-
-        const pointer = pointerRef.current;
-        if (pointer && progress >= 1) {
-          const dx = gx - pointer.x;
-          const dy = gy - pointer.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < repelRadius) {
-            const force = (1 - dist / repelRadius) * 24;
-            gx += (dx / (dist || 1)) * force;
-            gy += (dy / (dist || 1)) * force;
+      const imageData = sctx.getImageData(0, 0, width, height).data;
+      const particles: Particle[] = [];
+      for (let y = 0; y < height; y += density) {
+        for (let x = 0; x < width; x += density) {
+          const alpha = imageData[(y * width + x) * 4 + 3];
+          if (alpha > 128) {
+            const angle = Math.random() * Math.PI * 2;
+            const dist = scatter * (0.5 + Math.random() * 0.5);
+            particles.push({
+              x: x + Math.cos(angle) * dist,
+              y: y + Math.sin(angle) * dist,
+              startX: x + Math.cos(angle) * dist,
+              startY: y + Math.sin(angle) * dist,
+              targetX: x,
+              targetY: y,
+              delay: Math.random() * stagger,
+              color: Math.random() > 0.7 ? highlightColor : color,
+            });
           }
         }
-
-        ctx.fillStyle = p.color;
-        ctx.globalAlpha = 0.35 + 0.65 * progress;
-        ctx.beginPath();
-        ctx.arc(gx, gy, particleSize / 2, 0, Math.PI * 2);
-        ctx.fill();
       }
-      ctx.globalAlpha = 1;
 
-      rafId = requestAnimationFrame(draw);
+      let drawRafId: number;
+      const drawStart = performance.now();
+
+      const handlePointerMove = (e: PointerEvent) => {
+        const rect = canvas.getBoundingClientRect();
+        pointerRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      };
+      const handlePointerLeave = () => {
+        pointerRef.current = null;
+      };
+      canvas.addEventListener("pointermove", handlePointerMove);
+      canvas.addEventListener("pointerleave", handlePointerLeave);
+
+      const draw = (now: number) => {
+        ctx.clearRect(0, 0, width, height);
+        const elapsed = now - drawStart;
+
+        for (const p of particles) {
+          const localElapsed = reduceMotion
+            ? gatherDuration
+            : Math.min(Math.max(elapsed - p.delay, 0), gatherDuration);
+          const progress = localElapsed / gatherDuration;
+          const eased = 1 - Math.pow(1 - progress, 3);
+
+          let gx = p.startX + (p.targetX - p.startX) * eased;
+          let gy = p.startY + (p.targetY - p.startY) * eased;
+
+          const pointer = pointerRef.current;
+          if (pointer && progress >= 1) {
+            const dx = gx - pointer.x;
+            const dy = gy - pointer.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < repelRadius) {
+              const force = (1 - dist / repelRadius) * 24;
+              gx += (dx / (dist || 1)) * force;
+              gy += (dy / (dist || 1)) * force;
+            }
+          }
+
+          ctx.fillStyle = p.color;
+          ctx.globalAlpha = 0.35 + 0.65 * progress;
+          ctx.beginPath();
+          ctx.arc(gx, gy, particleSize / 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        drawRafId = requestAnimationFrame(draw);
+      };
+      drawRafId = requestAnimationFrame(draw);
+
+      return () => {
+        cancelAnimationFrame(drawRafId);
+        canvas.removeEventListener("pointermove", handlePointerMove);
+        canvas.removeEventListener("pointerleave", handlePointerLeave);
+      };
     };
-    rafId = requestAnimationFrame(draw);
+
+    const waitForLayout = () => {
+      if (cancelled) return;
+      const width = canvas.parentElement!.clientWidth;
+      if (width === 0) {
+        setupRafId = requestAnimationFrame(waitForLayout);
+        return;
+      }
+      cleanupDraw = startDrawing(width);
+    };
+    setupRafId = requestAnimationFrame(waitForLayout);
 
     return () => {
-      cancelAnimationFrame(rafId);
-      canvas.removeEventListener("pointermove", handlePointerMove);
-      canvas.removeEventListener("pointerleave", handlePointerLeave);
+      cancelled = true;
+      cancelAnimationFrame(setupRafId);
+      cleanupDraw?.();
     };
   }, [
     text,
